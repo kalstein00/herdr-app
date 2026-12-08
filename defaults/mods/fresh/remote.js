@@ -1,0 +1,116 @@
+const inspect = `
+if ! command -v -- "$1" >/dev/null 2>&1; then
+  exit 127
+fi
+exec "$1" --help
+`;
+
+export async function checkFresh(exec, { machine, root }, executable) {
+  const result = await exec("sh", ["-c", inspect, "sh", executable], { cwd: root, on: machine });
+  if (result.code === 127) {
+    throw new Error(`Fresh executable not found on ${machine}. Install web-enabled Fresh or set its executable path for this host.`);
+  }
+  if (result.code !== 0) {
+    throw new Error(`Could not inspect Fresh on ${machine}: ${result.stderr.trim() || `exit ${result.code}`}`);
+  }
+  if (!/^\s+--web(?:\s|\[|$)/m.test(result.stdout)) {
+    throw new Error(`Fresh on ${machine} lacks web support. Set the path to a web-enabled build for this host.`);
+  }
+}
+
+// Lock by the canonical project and SSH target. Record process start time as
+// well as its PID so a stale file cannot select an unrelated process.
+const withProjectLock = `
+set -eu
+umask 077
+project=$(pwd -P)
+if command -v sha256sum >/dev/null 2>&1; then
+  key=$(printf '%s\\0%s' "$2" "$project" | sha256sum)
+else
+  key=$(printf '%s\\0%s' "$2" "$project" | shasum -a 256)
+fi
+key=\${key%% *}
+state=\${XDG_STATE_HOME:-"$HOME/.local/state"}/herdr-fresh/$key
+mkdir -p "$state"
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$state/launch.lock"
+  flock -w 12 9 || { printf '%s\\n' 'Could not lock this Fresh project for launch.' >&2; exit 1; }
+  exec sh -c "$4" sh "$1" "$3" "$state" "$key"
+fi
+if command -v perl >/dev/null 2>&1; then
+  exec perl -e '
+    use Fcntl qw(LOCK_EX);
+    my $path = shift;
+    open my $lock, ">>", $path or die "Could not open the Fresh project lock: $!\\n";
+    local $SIG{ALRM} = sub { die "Could not lock this Fresh project for launch.\\n"; };
+    alarm 12;
+    flock $lock, LOCK_EX or die "Could not lock this Fresh project: $!\\n";
+    alarm 0;
+    my $status = system @ARGV;
+    exit($status == -1 || ($status & 127) ? 1 : $status >> 8);
+  ' "$state/launch.lock" sh -c "$4" sh "$1" "$3" "$state" "$key"
+fi
+printf '%s\\n' 'Fresh launch needs flock or Perl to lock this project on the SSH host.' >&2
+exit 1
+`;
+
+const start = `
+set -eu
+state=$3
+key=$4
+started() { LC_ALL=C ps -o lstart= -p "$1"; }
+if [ -r "$state/session" ]; then
+  {
+    read -r pid
+    read -r port
+    IFS= read -r stamp
+  } < "$state/session"
+  case "$pid:$port" in
+    *[!0-9:]*|:*|*:) ;;
+    *)
+      if [ -n "$stamp" ] && [ "$(started "$pid")" = "$stamp" ]; then
+        printf '%s\\n' "$port"
+        exit 0
+      fi
+      ;;
+  esac
+fi
+port=$2
+nohup "$1" --web "127.0.0.1:$port" --session-name "herdr-$key" \
+  9>&- </dev/null >"$state/fresh.log" 2>&1 &
+pid=$!
+tries=0
+while kill -0 "$pid" 2>/dev/null; do
+  if grep -Fqx "fresh web on http://127.0.0.1:$port" "$state/fresh.log"; then
+    stamp=$(started "$pid")
+    printf '%s\\n' "$pid" "$port" "$stamp" > "$state/session.tmp"
+    mv -f "$state/session.tmp" "$state/session"
+    printf '%s\\n' "$port"
+    exit 0
+  fi
+  tries=$((tries + 1))
+  if [ "$tries" -ge 12 ]; then
+    kill "$pid" 2>/dev/null || :
+    break
+  fi
+  sleep 1
+done
+tail -n 12 "$state/fresh.log" >&2
+exit 1
+`;
+
+export async function startFresh(exec, { destination, options }, { machine, host, root }, executable) {
+  const port = 49152 + Math.floor(Math.random() * 16384);
+  const quote = (value) => `'${value.replaceAll("'", `'\\''`)}'`;
+  const launch = ["sh", "-c", withProjectLock, "sh", executable, host, String(port), start].map(quote).join(" ");
+  const command = `cd -- ${quote(root)} && ${launch}`;
+  const result = await exec("ssh.exe", ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", ...options, "--", destination, command], { timeout: 30000 });
+  if (result.code !== 0) {
+    throw new Error(`Could not start Fresh on ${machine}: ${result.stderr.trim() || `exit ${result.code}`}`);
+  }
+  const remotePort = Number(result.stdout.trim());
+  if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535) {
+    throw new Error(`Fresh on ${machine} did not report a valid port.`);
+  }
+  return remotePort;
+}

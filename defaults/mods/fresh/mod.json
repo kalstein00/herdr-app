@@ -1,0 +1,6 @@
+{
+  "place": "none",
+  "title": "Open Fresh",
+  "overlay": { "kind": "dialog", "width": 480 },
+  "palette": [{ "title": "Open Fresh", "command": "mod.open", "args": { "name": "fresh" }, "words": "ssh editor" }]
+}
