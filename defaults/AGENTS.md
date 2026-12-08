@@ -1148,7 +1148,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 
 - On Windows, choose **Open Fresh** from the command palette in an SSH project
   space, or run `mod.open {name: "fresh"}`. The space's folder is the project
-  root. The connection tab gives the forwarded loopback address for a browser.
+  root. Herdr opens the editor in a Fresh tab with the project tree. Open files
+  there and use Ctrl+S to save them on the SSH host.
   Install a web-enabled Fresh on the SSH host first. If the tab reports a setup
   error, set the executable path for that host and choose **Save path and retry**.
   Clear the field to use the host's PATH. The editor stays on the host when
