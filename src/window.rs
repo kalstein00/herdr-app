@@ -8496,18 +8496,22 @@ export default class TestSettings extends Settings {
                 return;
             }
 
-            let refused = this.run_as("tab.new", json!({ "webview": "file:///tests/index.html" }), false, window, cx);
-            assert!(refused["error"].as_str().is_some_and(|error| error.contains("loopback")), "{refused}");
+            for url in ["file:///tests/index.html", "javascript:alert(1)", "https://user:pass@example.com/"] {
+                let refused = this.run_as("tab.new", json!({ "webview": url }), false, window, cx);
+                assert!(refused["error"].as_str().is_some_and(|error| error.contains("HTTP or HTTPS")), "{refused}");
+            }
             assert_eq!(this.model.space("s1").unwrap().tabs.len(), 1);
 
-            let opened = this.run_as("tab.new", json!({
-                "name": "WebView probe",
-                "webview": "http://127.0.0.1:47382/",
-            }), false, window, cx);
-            let tab = opened["tab"].as_str().unwrap_or_else(|| panic!("expected a WebView tab: {opened}"));
-            let pane = opened["pane"].as_str().expect("WebView pane");
-            assert_eq!(this.model.active_tab().unwrap().id, tab);
-            assert!(this.model.address_of(pane).is_none(), "WebView must not spawn a terminal");
+            for url in ["https://example.com/", "http://127.0.0.1:47382/"] {
+                let opened = this.run_as("tab.new", json!({
+                    "name": "WebView probe",
+                    "webview": url,
+                }), false, window, cx);
+                let tab = opened["tab"].as_str().unwrap_or_else(|| panic!("expected a WebView tab: {opened}"));
+                let pane = opened["pane"].as_str().expect("WebView pane");
+                assert_eq!(this.model.active_tab().unwrap().id, tab);
+                assert!(this.model.address_of(pane).is_none(), "WebView must not spawn a terminal");
+            }
         }));
     }
 

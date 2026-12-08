@@ -5,7 +5,7 @@ use super::super::*;
 use super::PANE;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::os::windows::ffi::OsStrExt;
-use url::{Host, Url};
+use url::Url;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler,
@@ -80,8 +80,8 @@ impl AppWindow {
         }
         let url = value
             .as_str()
-            .and_then(loopback_url)
-            .ok_or("tab.new webview needs a loopback HTTP or HTTPS URL")?;
+            .and_then(webview_url)
+            .ok_or("tab.new webview needs an HTTP or HTTPS URL without embedded credentials")?;
         let space = self.mod_tab_space(space)?;
         let opened = self.new_tab_with_mod_pane(space, name, PANE.into(), Value::Null, focus)?;
         let id = opened["pane"]
@@ -109,7 +109,7 @@ impl AppWindow {
         let placement = {
             let manager = manager.borrow();
             let Some(pane) = manager.panes.get(&id) else {
-                return placeholder("Open this web tab again from its mod.");
+                return placeholder("Open this web tab again.");
             };
             let message = match &*pane.state.borrow() {
                 State::Failed(error) => {
@@ -248,15 +248,10 @@ fn leave_room_for_notifications(mut pane: RECT, notifications: Option<RECT>) -> 
     (pane.left < pane.right && pane.top < pane.bottom).then_some(pane)
 }
 
-fn loopback_url(value: &str) -> Option<Url> {
+fn webview_url(value: &str) -> Option<Url> {
     let url = Url::parse(value).ok()?;
-    let loopback = match url.host()? {
-        Host::Domain(host) => host == "localhost",
-        Host::Ipv4(ip) => ip.is_loopback(),
-        Host::Ipv6(ip) => ip.is_loopback(),
-    };
-    (loopback
-        && matches!(url.scheme(), "http" | "https")
+    (matches!(url.scheme(), "http" | "https")
+        && url.has_host()
         && url.username().is_empty()
         && url.password().is_none())
     .then_some(url)
@@ -412,16 +407,13 @@ impl WebPane {
                 settings.SetAreHostObjectsAllowed(false)?;
                 settings.SetIsWebMessageEnabled(false)?;
                 install_host_shortcuts(&controller, context)?;
-                let origin = self.url.origin();
                 let mut token = 0;
                 webview.add_NavigationStarting(
-                    &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                    &NavigationStartingEventHandler::create(Box::new(|_, args| {
                         if let Some(args) = args {
                             let mut uri = PWSTR::null();
                             args.Uri(&mut uri)?;
-                            if !loopback_url(&take_pwstr(uri))
-                                .is_some_and(|url| url.origin() == origin)
-                            {
+                            if webview_url(&take_pwstr(uri)).is_none() {
                                 args.SetCancel(true)?;
                             }
                         }

@@ -1,9 +1,0 @@
-{
-  "place": "none",
-  "title": "Open Fresh",
-  "overlay": { "kind": "dialog", "width": 480 },
-  "palette": [
-    { "title": "Open Fresh", "command": "mod.open", "args": { "name": "fresh" }, "words": "ssh editor" },
-    { "title": "End Fresh session", "command": "tab.new", "args": { "name": "End Fresh session", "mod": "fresh", "props": { "action": "stop" } }, "words": "ssh editor stop" }
-  ]
-}

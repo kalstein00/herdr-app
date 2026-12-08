@@ -1140,28 +1140,12 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   ("Recent" is reserved). `words` is an optional string of search terms.
   Malformed entries and duplicate command and argument pairs are skipped.
 
-- On Windows, a mod can open a loopback page in a native WebView2 tab with
-  `run("tab.new", {name: "Editor", webview: "http://127.0.0.1:8123/"})`.
-  The WebView follows the tab's size and visibility and keeps the page while
-  the tab is open. Close the tab to release the view. After restarting Herdr,
-  open the page again from its mod. WebView2 Runtime must be installed.
-
-- On Windows, choose **Open Fresh** from the command palette in an SSH project
-  space, or run `mod.open {name: "fresh"}`. The space's folder is the project
-  root. Herdr opens the editor in a Fresh tab with the project tree. Open files
-  there and use Ctrl+S to save them on the SSH host.
-  Choose **Open Fresh** again to return to the existing editor for that SSH
-  host and project root. Different hosts and roots keep separate editors.
-  Closing the editor tab leaves the remote Fresh session running. After an
-  SSH interruption the tab reconnects to the same session when available.
-  If the session ended, Open Fresh offers to start a new one.
-  Choose **End Fresh session** in the selected SSH project to end its remote
-  session and discard its unsaved edits. Other projects keep running.
-  Ending a session requires Python 3 with pidfd support on the Linux SSH host.
-  Install a web-enabled Fresh on the SSH host first. If the tab reports a setup
-  error, set the executable path for that host and choose **Save path and retry**.
-  Clear the field to use the host's PATH. The editor stays on the host when
-  the SSH channel used to start it ends.
+- On Windows, open an HTTP or HTTPS page in a native WebView2 tab with
+  `run("tab.new", {name: "Web page", webview: "https://example.com/"})`.
+  Local addresses work too. HTTP(S) links and redirects can navigate the tab.
+  Use URLs without embedded credentials. Pop-up windows are blocked. The WebView
+  follows the tab's size and visibility and keeps the page while the tab is open.
+  After restarting Herdr, open the page again. WebView2 Runtime must be installed.
 
 - The first time Herdr sees a folder, it docks one copy per `mod.json` into
   the shown layout (`"none"`: only where a layout or another mod puts it).

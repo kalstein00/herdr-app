@@ -51,19 +51,9 @@ herdr-app do agent.focus --terminal t7
 herdr-app do agent.select --index 3
 ```
 
-On Windows, `tab.new` also accepts `--webview http://127.0.0.1:8123/` to show
-a loopback page in a tab. Open the page again after restarting the app.
-
-In a Windows SSH project space, `herdr-app do mod.open --name fresh` opens
-the Fresh editor for the space's folder in a Herdr tab. Use Ctrl+S to save on
-the SSH host. The connection tab shows any setup action required on that host.
-Run the command again to select the existing editor for that host and root.
-Closing the editor leaves the remote session running. A disconnected tab
-reconnects to that session when SSH recovers. If the session ended, open
-Fresh again to see the recovery action.
-To end this project's session, run `herdr-app do tab.new` with
-`{"name":"End Fresh session","mod":"fresh","props":{"action":"stop"}}`
-in that project space and use **End this Fresh session** in the resulting tab.
+On Windows, `herdr-app do tab.new --name "Web page" --webview https://example.com/`
+opens an HTTP or HTTPS page in a WebView2 tab. Local HTTP(S) addresses work too.
+Open the page again after restarting the app.
 
 `agent.select` uses the same navigation order as `agent.next` (1 = first).
 In `keys.json`, `agent.select:3` selects the third agent in that order.
