@@ -2,7 +2,7 @@ import { View, div } from "gpui-kit";
 import { Input, InputState, h_flex, v_flex } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, hc, panes, props, readTextFile, run, setShared, shared, spaces, theme, window, writeTextFile } from "herdr";
 import { freshExecutable, liveEditorTab, projectKey, saveFreshExecutable, sshEndpoint, sshProject } from "./project.js";
-import { checkFresh, startFresh } from "./remote.js";
+import { checkFresh, FreshSessionEnded, probeFreshSession, startFresh } from "./remote.js";
 import { forwardFresh } from "./tunnel.js";
 
 const settingsPath = () => `${appHome()}/fresh-executables.json`;
@@ -15,6 +15,8 @@ export default class Fresh extends View {
     this.workerTitle = options.workerTitle;
     this.launchKey = options.launchKey;
     this.error = options.error ?? null;
+    this.ended = options.ended === true;
+    this.endedIdentity = options.endedIdentity ?? null;
     this.url = null;
     this.busy = false;
     this.opened = false;
@@ -83,7 +85,7 @@ export default class Fresh extends View {
         this.project = sshProject(snapshot, JSON.parse(result.stdout).machines ?? []);
         this.space = space.id;
         const existing = this.existingEditor();
-        if (existing) {
+        if (existing && this.hasMonitor(existing)) {
           const activate = this.hasOrigin(origin);
           this.finishWorker();
           if (activate) run("tab.select", { id: existing });
@@ -99,7 +101,7 @@ export default class Fresh extends View {
     });
   }
 
-  connect(cx, save, overlay, origin) {
+  connect(cx, save, overlay, origin, allowReplacement = false) {
     if (this.busy) return;
     if (!this.space) {
       const owner = spaces().find((entry) => entry.active && entry.machine === this.project.machine && entry.folder === this.project.root);
@@ -113,6 +115,7 @@ export default class Fresh extends View {
     origin ??= spaces().find((entry) => entry.id === this.space)?.tabs.find((tab) => tab.active)?.id;
     this.busy = true;
     this.error = null;
+    this.ended = false;
     cx.notify();
     cx.spawn(async (cx) => {
       let configuredPath = "";
@@ -125,16 +128,30 @@ export default class Fresh extends View {
         if (!save) this.path.set_value(configuredPath);
         const executable = freshExecutable(settings, host);
         await checkFresh(exec, this.project, executable);
-        const port = await startFresh(exec, sshEndpoint(host), this.project, executable);
-        this.url = await forwardFresh(exec, appHome(), host, port);
+        this.session = await startFresh(exec, sshEndpoint(host), this.project, executable, allowReplacement);
+        const registered = shared(`${this.editorKey()}:session`);
+        const endedEditor = this.existingEditor();
+        if (endedEditor && registered && registered !== this.session.identity && !allowReplacement) {
+          throw new FreshSessionEnded(this.project.machine, registered);
+        }
+        const endpoint = shared(`${this.editorKey()}:url`);
+        const sameSession = !registered || registered === this.session.identity;
+        const expectedUrl = sameSession && endpoint?.tab === endedEditor ? endpoint.url : null;
+        this.url = await forwardFresh(exec, appHome(), host, this.session.port, expectedUrl);
+        if (allowReplacement && endedEditor && registered && registered === this.endedIdentity && registered !== this.session.identity) {
+          run("tab.close", { id: endedEditor });
+          setShared(this.editorKey(), null);
+        }
         this.openEditor(cx, this.hasOrigin(origin));
         this.opened = true;
       } catch (error) {
         this.error = error.message ?? String(error);
+        this.ended = error instanceof FreshSessionEnded;
+        if (this.ended) this.endedIdentity = error.identity;
         if (overlay) {
           run("tab.new", {
             name: "Fresh connection", space: this.space, mod: "fresh", focus: this.hasOrigin(origin),
-            props: { project: this.project, space: this.space, error: this.error, executable: configuredPath },
+            props: { project: this.project, space: this.space, error: this.error, ended: this.ended, endedIdentity: this.endedIdentity, executable: configuredPath },
           });
         }
       } finally {
@@ -166,7 +183,8 @@ export default class Fresh extends View {
     const key = this.editorKey();
     const existing = this.existingEditor();
     if (existing) {
-      this.finishWorker();
+      if (this.hasMonitor(existing)) this.finishWorker();
+      else this.monitorEditor(cx, existing);
       if (focus) run("tab.select", { id: existing });
       return;
     }
@@ -189,7 +207,7 @@ export default class Fresh extends View {
       }
       setShared(key, created.id);
       run("tab.rename", { id: created.id, name: "Fresh" });
-      this.finishWorker();
+      this.monitorEditor(cx, created.id);
       if (focus && entry.active && entry.tabs.some((tab) => tab.id === created.id && tab.active)) run("tab.select", { id: created.id });
     };
     cx.timer.after(100, register);
@@ -198,6 +216,60 @@ export default class Fresh extends View {
   editorKey() { return `fresh.editor:${projectKey(this.project)}`; }
 
   existingEditor() { return liveEditorTab(shared(this.editorKey()), spaces(), panes()); }
+
+  hasMonitor(tab) {
+    const monitor = shared(`${this.editorKey()}:monitor`);
+    return monitor?.tab === tab && monitor.owner !== this.workerId && monitor.expires > Date.now();
+  }
+
+  monitorEditor(cx, tab) {
+    if (!this.workerId) return;
+    const key = `${this.editorKey()}:monitor`;
+    const owner = this.workerId;
+    const { host } = this.project;
+    setShared(`${this.editorKey()}:session`, this.session.identity);
+    setShared(`${this.editorKey()}:url`, { tab, url: this.url });
+    const heartbeat = () => setShared(key, { owner, tab, expires: Date.now() + 90000 });
+    heartbeat();
+    this.releaseWorkerClaim();
+    run("tab.settle", { id: owner });
+    let title = "Fresh";
+    let base = title;
+    const show = (suffix = "") => {
+      const actual = spaces().flatMap((space) => space.tabs).find((entry) => entry.id === tab)?.name;
+      if (!actual) return;
+      if (actual !== title) base = actual;
+      const next = base + suffix;
+      if (actual !== next) run("tab.rename", { id: tab, name: next });
+      title = next;
+    };
+    const tick = (cx) => cx.spawn(async (cx) => {
+      if (shared(key)?.owner !== owner || this.existingEditor() !== tab) {
+        if (shared(key)?.owner === owner) setShared(key, null);
+        run("tab.close", { id: owner });
+        return;
+      }
+      heartbeat();
+      try {
+        const active = await probeFreshSession(exec, sshEndpoint(host), this.project);
+        if (active.identity !== this.session.identity || active.port !== this.session.port) {
+          throw new FreshSessionEnded(this.project.machine, this.session.identity);
+        }
+        this.url = await forwardFresh(exec, appHome(), host, active.port, this.url);
+        show();
+      } catch (error) {
+        if (error instanceof FreshSessionEnded) {
+          show(" — session ended");
+          setShared(key, null);
+          run("tab.close", { id: owner });
+          return;
+        }
+        show(" — disconnected");
+      }
+      cx.timer.after(5000, tick);
+    });
+    cx.timer.after(5000, tick);
+  }
 
   render() {
     const colors = theme();
@@ -209,6 +281,11 @@ export default class Fresh extends View {
     if (this.busy) return view.child("Connecting to Fresh…");
     if (this.error) view.child(div().child(this.error));
     if (!this.project) return this.error ? view : view.child(this.opened ? "Fresh connection opened." : "Opening Fresh…");
+
+    if (this.ended) {
+      return view.child(div().id("fresh-restart").cursor_pointer()
+        .on_click((_event, cx) => this.connect(cx, false, undefined, undefined, true)).child("Start a new Fresh session"));
+    }
 
     if (this.url) {
       view.child(div().child(this.url))

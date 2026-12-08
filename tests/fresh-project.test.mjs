@@ -8,7 +8,17 @@ async function loadModSource(name) {
 }
 
 const { sshProject, sshEndpoint, projectKey, liveEditorTab, freshExecutable, saveFreshExecutable } = await loadModSource("project");
-const { checkFresh } = await loadModSource("remote");
+const { checkFresh, startFresh, FreshSessionEnded } = await loadModSource("remote");
+
+test("reports a previously launched Fresh session that has ended", async () => {
+  const project = { machine: "dev", host: "dev-alias", root: "/project" };
+  const exec = async (program, args) => {
+    assert.equal(program, "ssh.exe");
+    assert.match(args.at(-1), /'preserve'$/);
+    return { code: 44, stdout: "", stderr: "" };
+  };
+  await assert.rejects(startFresh(exec, sshEndpoint(project.host), project, "fresh"), FreshSessionEnded);
+});
 
 test("Fresh project identity separates both SSH host and root", () => {
   const a = { host: "dev-alias", root: "/work/project" };

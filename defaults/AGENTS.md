@@ -1152,6 +1152,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   there and use Ctrl+S to save them on the SSH host.
   Choose **Open Fresh** again to return to the existing editor for that SSH
   host and project root. Different hosts and roots keep separate editors.
+  Closing the editor tab leaves the remote Fresh session running. After an
+  SSH interruption the tab reconnects to the same session when available.
+  If the session ended, Open Fresh offers to start a new one.
   Install a web-enabled Fresh on the SSH host first. If the tab reports a setup
   error, set the executable path for that host and choose **Save path and retry**.
   Clear the field to use the host's PATH. The editor stays on the host when

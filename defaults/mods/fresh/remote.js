@@ -35,7 +35,7 @@ mkdir -p "$state"
 if command -v flock >/dev/null 2>&1; then
   exec 9>"$state/launch.lock"
   flock -w 12 9 || { printf '%s\\n' 'Could not lock this Fresh project for launch.' >&2; exit 1; }
-  exec sh -c "$4" sh "$1" "$3" "$state" "$key"
+  exec sh -c "$4" sh "$1" "$3" "$state" "$key" "$5"
 fi
 if command -v perl >/dev/null 2>&1; then
   exec perl -e '
@@ -48,7 +48,7 @@ if command -v perl >/dev/null 2>&1; then
     alarm 0;
     my $status = system @ARGV;
     exit($status == -1 || ($status & 127) ? 1 : $status >> 8);
-  ' "$state/launch.lock" sh -c "$4" sh "$1" "$3" "$state" "$key"
+  ' "$state/launch.lock" sh -c "$4" sh "$1" "$3" "$state" "$key" "$5"
 fi
 printf '%s\\n' 'Fresh launch needs flock or Perl to lock this project on the SSH host.' >&2
 exit 1
@@ -59,6 +59,10 @@ set -eu
 state=$3
 key=$4
 started() { LC_ALL=C ps -o lstart= -p "$1"; }
+running() {
+  process_state=$(LC_ALL=C ps -o stat= -p "$1") || return 1
+  case "$process_state" in *Z*|*X*|'') return 1;; esac
+}
 if [ -r "$state/session" ]; then
   {
     read -r pid
@@ -68,13 +72,18 @@ if [ -r "$state/session" ]; then
   case "$pid:$port" in
     *[!0-9:]*|:*|*:) ;;
     *)
-      if [ -n "$stamp" ] && [ "$(started "$pid")" = "$stamp" ]; then
-        printf '%s\\n' "$port"
+      if [ -n "$stamp" ] && running "$pid" && [ "$(started "$pid")" = "$stamp" ]; then
+        printf '%s\\n' "$port" "$pid" "$stamp"
         exit 0
       fi
       ;;
   esac
+  if [ "$5" != replace ]; then
+    printf '%s\\n' "$port" "$pid" "$stamp"
+    exit 44
+  fi
 fi
+if [ "$5" = inspect ]; then exit 44; fi
 port=$2
 nohup "$1" --web "127.0.0.1:$port" --session-name "herdr-$key" \
   9>&- </dev/null >"$state/fresh.log" 2>&1 &
@@ -85,7 +94,7 @@ while kill -0 "$pid" 2>/dev/null; do
     stamp=$(started "$pid")
     printf '%s\\n' "$pid" "$port" "$stamp" > "$state/session.tmp"
     mv -f "$state/session.tmp" "$state/session"
-    printf '%s\\n' "$port"
+    printf '%s\\n' "$port" "$pid" "$stamp"
     exit 0
   fi
   tries=$((tries + 1))
@@ -99,18 +108,36 @@ tail -n 12 "$state/fresh.log" >&2
 exit 1
 `;
 
-export async function startFresh(exec, { destination, options }, { machine, host, root }, executable) {
-  const port = 49152 + Math.floor(Math.random() * 16384);
+export class FreshSessionEnded extends Error {
+  constructor(machine, identity = null) {
+    super(`The Fresh session on ${machine} has ended. Unsaved edits from that session are unavailable.`);
+    this.identity = identity;
+  }
+}
+
+async function remoteFresh(exec, { destination, options }, { machine, host, root }, executable, mode) {
+  const candidatePort = 49152 + Math.floor(Math.random() * 16384);
   const quote = (value) => `'${value.replaceAll("'", `'\\''`)}'`;
-  const launch = ["sh", "-c", withProjectLock, "sh", executable, host, String(port), start].map(quote).join(" ");
+  const launch = ["sh", "-c", withProjectLock, "sh", executable, host, String(candidatePort), start, mode].map(quote).join(" ");
   const command = `cd -- ${quote(root)} && ${launch}`;
   const result = await exec("ssh.exe", ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", ...options, "--", destination, command], { timeout: 30000 });
+  const [portText, pid, started] = result.stdout.trim().split(/\r?\n/);
+  const identity = pid && started ? JSON.stringify([pid, started]) : null;
+  if (result.code === 44) throw new FreshSessionEnded(machine, identity);
   if (result.code !== 0) {
     throw new Error(`Could not start Fresh on ${machine}: ${result.stderr.trim() || `exit ${result.code}`}`);
   }
-  const remotePort = Number(result.stdout.trim());
-  if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535) {
+  const port = Number(portText);
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || !identity) {
     throw new Error(`Fresh on ${machine} did not report a valid port.`);
   }
-  return remotePort;
+  return { port, identity };
+}
+
+export function startFresh(exec, endpoint, project, executable, allowReplacement = false) {
+  return remoteFresh(exec, endpoint, project, executable, allowReplacement ? "replace" : "preserve");
+}
+
+export function probeFreshSession(exec, endpoint, project) {
+  return remoteFresh(exec, endpoint, project, "", "inspect");
 }
