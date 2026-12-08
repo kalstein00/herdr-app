@@ -198,6 +198,14 @@
       ]
     },
     {
+      "name": "Microsoft WebView2 static loader 1.0.3800.47 (Windows)",
+      "source": "https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47; the static loader archives in webview2-com-sys 0.39.1 match the SDK archives for arm64, x64, and x86.",
+      "files": [
+        "licenses/WebView2-Loader-LICENSE.txt",
+        "licenses/WebView2-Loader-NOTICE.txt"
+      ]
+    },
+    {
       "name": "Herdr logo artwork",
       "source": "Ram path adapted from https://github.com/herdrdev/herdr/blob/HEAD/assets/logo.svg (Apache-2.0). Herdr 98 artwork is drawn by defaults/mods/win98/art/generate.ts, under the app's Apache-2.0 license.",
       "files": [

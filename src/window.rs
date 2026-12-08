@@ -11,6 +11,7 @@ mod movable;
 mod pane_drag;
 mod pane_size;
 mod titlebar;
+mod webview;
 
 use crate::layout::{Axis, Background as Paint, Content, Divider, Fit, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span};
 use crate::model::{self, Tab, Model};
@@ -443,6 +444,7 @@ struct Watched {
 
 pub struct AppWindow {
     core: Arc<Core>,
+    webviews: webview::WebViews,
     runtime: Option<Rc<ShellRuntime>>,
     restarting_mods: bool,
     load_recovery: Option<Instant>,
@@ -591,6 +593,7 @@ impl AppWindow {
         let seen = std::fs::read_to_string(file("seen.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let mut w = AppWindow {
             core,
+            webviews: Default::default(),
             runtime,
             restarting_mods: false,
             load_recovery: None,
@@ -1458,6 +1461,7 @@ impl AppWindow {
         let mut mods = Vec::new();
         let visit = |n: &Node, terms: &mut Vec<(String, String)>, mods: &mut Vec<(String, Instance)>| match n.content() {
             Some(Content::Terminal { terminal }) => terms.push((n.id.clone(), terminal.clone())),
+            Some(Content::Mod { name, .. }) if name == webview::PANE => {}
             Some(Content::Mod { name, props }) => mods.push((n.id.clone(), Instance { name: name.clone(), props: props.clone() })),
             _ => {}
         };
@@ -2968,13 +2972,22 @@ impl AppWindow {
 
     /// A tab whose only pane is a mod (a file, a board), shown at once unless focus is false.
     fn new_mod_tab(&mut self, space: Option<String>, name: &str, m: String, props: Value, focus: bool) -> Result<Value, String> {
+        let space = self.mod_tab_space(space)?;
+        if self.view_mod(&m).is_none() {
+            return Err(format!("no mod {m:?} in mods/"));
+        }
+        self.new_tab_with_mod_pane(space, name, m, props, focus)
+    }
+
+    fn mod_tab_space(&self, space: Option<String>) -> Result<String, String> {
         let space = space.or_else(|| self.model.active_space().map(|p| p.id.clone())).ok_or("no space yet: make one first (space.new)")?;
         if self.model.space(&space).is_none() {
             return Err(format!("no space {space:?}"));
         }
-        if self.view_mod(&m).is_none() {
-            return Err(format!("no mod {m:?} in mods/"));
-        }
+        Ok(space)
+    }
+
+    fn new_tab_with_mod_pane(&mut self, space: String, name: &str, m: String, props: Value, focus: bool) -> Result<Value, String> {
         let machine = self.machine_of(&space);
         self.require_document(machine.as_deref())?;
         let (ctx, pane) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
@@ -3447,13 +3460,17 @@ impl AppWindow {
             "tab.new" => {
                 let Some(focus) = Self::focus(a) else { return self.fail("tab.new focus is true or false") };
                 let name = Self::arg(a, "name").unwrap_or_default();
-                let r = match Self::owned(a, "mod") {
-                    Some(m) => self.new_mod_tab(Self::owned(a, "space"), name, m, a.get("props").cloned().unwrap_or(Value::Null), focus),
-                    // A person's new tab with no space open starts one, as space.new does.
-                    None if person && a.get("space").is_none() && self.model.active_space().is_none() => {
-                        self.new_space("", Self::owned(a, "folder"), Some(name), Self::argv(a), Self::arg(a, "task"), None, focus, window)
+                let r = if let Some(url) = a.get("webview") {
+                    self.new_webview_tab(Self::owned(a, "space"), name, url, a, focus)
+                } else {
+                    match Self::owned(a, "mod") {
+                        Some(m) => self.new_mod_tab(Self::owned(a, "space"), name, m, a.get("props").cloned().unwrap_or(Value::Null), focus),
+                        // A person's new tab with no space open starts one, as space.new does.
+                        None if person && a.get("space").is_none() && self.model.active_space().is_none() => {
+                            self.new_space("", Self::owned(a, "folder"), Some(name), Self::argv(a), Self::arg(a, "task"), None, focus, window)
+                        }
+                        None => self.new_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), Self::argv(a), Self::arg(a, "task"), focus, window),
                     }
-                    None => self.new_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), Self::argv(a), Self::arg(a, "task"), focus, window),
                 };
                 self.answer(r);
             }
@@ -5119,6 +5136,7 @@ impl AppWindow {
                 }
                 None => div().into_any_element(),
             },
+            Content::Mod { name, .. } if name == webview::PANE => self.render_webview(n, focused),
             Content::Mod { .. } => self.render_slot(&n.id, cx),
             Content::Agent { .. } => match self.shown_agent() {
                 Some(addr) => match self.agent_view(&n.id, &addr) {
@@ -5527,6 +5545,7 @@ impl AppWindow {
                         .children(toasts.into_iter().rev()),
                 ))
                 .children(update_pill_slot)
+                .children(self.webview_notification_frame())
                 .into_any_element(),
         );
         windows.extend(overlays);
@@ -6218,6 +6237,7 @@ impl Render for AppWindow {
         let tracker = self.float_tracker(cx);
         let win_tracker = self.window_tracker(cx);
         let pane_drag = self.pane_drag_layer(cx);
+        let webview_frame = self.webview_frame();
         div()
             .id("herdr")
             .track_focus(&self.focus)
@@ -6299,6 +6319,7 @@ impl Render for AppWindow {
             .children(tracker)
             .children(win_tracker)
             .child(pane_drag)
+            .children(webview_frame)
             .child(crate::bench::frame_end())
     }
 }
@@ -8446,6 +8467,48 @@ export default class TestSettings extends Settings {
     #[test]
     fn new_tabs_without_focus_leave_the_shown_tab() {
         in_own_process("tab_new_without_focus");
+    }
+
+    #[test]
+    fn webview_tabs_open_without_a_terminal() {
+        in_own_process("tab_new_webview");
+    }
+
+    #[gpui::test]
+    fn tab_new_webview(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("tab_new_webview") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "board", "", json!({
+            "id": "main", "type": "block", "content": { "tab": "active" }
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.model.select_tab("a");
+            this.sync(window, cx);
+
+            if !cfg!(windows) {
+                let refused = this.run_as("tab.new", json!({ "webview": "http://127.0.0.1:47382/" }), false, window, cx);
+                assert!(refused["error"].as_str().is_some_and(|error| error.contains("available on Windows")), "{refused}");
+                assert_eq!(this.model.space("s1").unwrap().tabs.len(), 1);
+                return;
+            }
+
+            let refused = this.run_as("tab.new", json!({ "webview": "file:///tests/index.html" }), false, window, cx);
+            assert!(refused["error"].as_str().is_some_and(|error| error.contains("loopback")), "{refused}");
+            assert_eq!(this.model.space("s1").unwrap().tabs.len(), 1);
+
+            let opened = this.run_as("tab.new", json!({
+                "name": "WebView probe",
+                "webview": "http://127.0.0.1:47382/",
+            }), false, window, cx);
+            let tab = opened["tab"].as_str().unwrap_or_else(|| panic!("expected a WebView tab: {opened}"));
+            let pane = opened["pane"].as_str().expect("WebView pane");
+            assert_eq!(this.model.active_tab().unwrap().id, tab);
+            assert!(this.model.address_of(pane).is_none(), "WebView must not spawn a terminal");
+        }));
     }
 
     /// `tab.new {mod, focus: false}` adds the tab at the end of its space,

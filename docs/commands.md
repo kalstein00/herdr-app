@@ -60,7 +60,7 @@ Move a space to a position (1 = first).
 
 ## `tab.new`
 
-Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new).
+Make a tab in a space. The space defaults to the selected one and an unnamed tab uses its number. A terminal tab uses folder (the focused terminal's folder by default) and can take argv for an agent and task for its first message. A mod tab uses `mod` and optional `props`. On Windows, `webview` opens a loopback HTTP(S) page in a WebView2 tab. Set focus to false to append the tab while keeping the shown space and the target space's selected tab. With no space open, a person's new terminal tab starts a space (as space.new).
 
 | Argument | Required |
 |---|---|
@@ -72,6 +72,7 @@ Make a tab in a space (default: the selected one; name default: none, so it's ca
 | `mod` | no |
 | `props` | no |
 | `focus` | no |
+| `webview` | no |
 
 ## `tab.close`
 

@@ -1140,6 +1140,12 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   ("Recent" is reserved). `words` is an optional string of search terms.
   Malformed entries and duplicate command and argument pairs are skipped.
 
+- On Windows, a mod can open a loopback page in a native WebView2 tab with
+  `run("tab.new", {name: "Editor", webview: "http://127.0.0.1:8123/"})`.
+  The WebView follows the tab's size and visibility and keeps the page while
+  the tab is open. Close the tab to release the view. After restarting Herdr,
+  open the page again from its mod. WebView2 Runtime must be installed.
+
 - The first time Herdr sees a folder, it docks one copy per `mod.json` into
   the shown layout (`"none"`: only where a layout or another mod puts it).
   After that, the layouts decide. Saving any file reloads every copy in place

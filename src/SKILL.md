@@ -51,6 +51,9 @@ herdr-app do agent.focus --terminal t7
 herdr-app do agent.select --index 3
 ```
 
+On Windows, `tab.new` also accepts `--webview http://127.0.0.1:8123/` to show
+a loopback page in a tab. Open the page again after restarting the app.
+
 `agent.select` uses the same navigation order as `agent.next` (1 = first).
 In `keys.json`, `agent.select:3` selects the third agent in that order.
 
