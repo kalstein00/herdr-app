@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { Input, InputState, h_flex, v_flex } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, hc, props, readTextFile, run, spaces, theme, window, writeTextFile } from "herdr";
-import { freshExecutable, saveFreshExecutable, sshEndpoint, sshProject } from "./project.js";
+import { appHome, checking, closeOverlay, exec, hc, panes, props, readTextFile, run, setShared, shared, spaces, theme, window, writeTextFile } from "herdr";
+import { freshExecutable, liveEditorTab, projectKey, saveFreshExecutable, sshEndpoint, sshProject } from "./project.js";
 import { checkFresh, startFresh } from "./remote.js";
 import { forwardFresh } from "./tunnel.js";
 
@@ -12,6 +12,8 @@ export default class Fresh extends View {
     const options = props() ?? {};
     this.project = options.project;
     this.space = options.space;
+    this.workerTitle = options.workerTitle;
+    this.launchKey = options.launchKey;
     this.error = options.error ?? null;
     this.url = null;
     this.busy = false;
@@ -37,8 +39,42 @@ export default class Fresh extends View {
       return;
     }
 
-    const space = spaces().find((entry) => entry.active);
-    const snapshot = space ? [space] : [];
+    const space = spaces().find((entry) => entry.id === this.space || (!this.space && entry.active));
+    if (options.overlay && window()?.platform === "windows" && space?.machine && space.folder) {
+      const key = `fresh.launch:${JSON.stringify([space.machine, space.folder])}`;
+      const launch = shared(key);
+      const current = spaces().flatMap((entry) => entry.tabs).find((tab) => launch?.id ? tab.id === launch.id : tab.name === launch?.title);
+      if (current) run("tab.select", { id: current.id });
+      else if (!launch || launch.id || Date.now() >= launch.deadline) {
+        const title = `Connecting Fresh ${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        setShared(key, { title, deadline: Date.now() + 5000 });
+        run("tab.new", { name: title, space: space.id, mod: "fresh", props: { space: space.id, workerTitle: title, launchKey: key } });
+      }
+      cx.timer.after(200, () => closeOverlay(options.overlay));
+      return;
+    }
+    if (this.workerTitle) {
+      const deadline = Date.now() + 5000;
+      const attach = (cx) => {
+        const owner = spaces().find((entry) => entry.id === this.space);
+        this.workerId = owner?.tabs.find((tab) => tab.name === this.workerTitle)?.id;
+        if (!this.workerId) {
+          if (Date.now() < deadline) cx.timer.after(100, attach);
+          return;
+        }
+        if (this.launchKey && shared(this.launchKey)?.title === this.workerTitle) {
+          setShared(this.launchKey, { title: this.workerTitle, id: this.workerId });
+        }
+        this.resolveProject(cx, owner, this.workerId);
+      };
+      cx.timer.after(0, attach);
+      return;
+    }
+    this.resolveProject(cx, space, space?.tabs.find((tab) => tab.active)?.id, options.overlay);
+  }
+
+  resolveProject(cx, space, origin, overlay) {
+    const snapshot = space ? [{ ...space, active: true }] : [];
     cx.spawn(async (cx) => {
       try {
         if (window()?.platform !== "windows") throw new Error("Open Fresh is available on Windows.");
@@ -46,9 +82,18 @@ export default class Fresh extends View {
         if (result.code !== 0) throw new Error(result.stderr || "Could not read Herdr's SSH machines.");
         this.project = sshProject(snapshot, JSON.parse(result.stdout).machines ?? []);
         this.space = space.id;
-        this.connect(cx, false, options.overlay, space.tabs.find((tab) => tab.active)?.id);
+        const existing = this.existingEditor();
+        if (existing) {
+          const activate = this.hasOrigin(origin);
+          this.finishWorker();
+          if (activate) run("tab.select", { id: existing });
+          if (overlay) cx.timer.after(200, () => closeOverlay(overlay));
+        } else {
+          this.connect(cx, false, overlay, origin);
+        }
       } catch (error) {
         this.error = error.message ?? String(error);
+        this.releaseWorkerClaim();
         cx.notify();
       }
     });
@@ -82,7 +127,7 @@ export default class Fresh extends View {
         await checkFresh(exec, this.project, executable);
         const port = await startFresh(exec, sshEndpoint(host), this.project, executable);
         this.url = await forwardFresh(exec, appHome(), host, port);
-        this.openEditor(this.hasOrigin(origin));
+        this.openEditor(cx, this.hasOrigin(origin));
         this.opened = true;
       } catch (error) {
         this.error = error.message ?? String(error);
@@ -105,9 +150,54 @@ export default class Fresh extends View {
     return Boolean(origin && space?.active && space.tabs.some((tab) => tab.id === origin && tab.active));
   }
 
-  openEditor(focus = true) {
-    run("tab.new", { name: "Fresh", space: this.space, webview: this.url, focus });
+  finishWorker() {
+    if (!this.workerTitle) return;
+    const space = spaces().find((entry) => entry.id === this.space);
+    const worker = space?.tabs.find((tab) => this.workerId ? tab.id === this.workerId : tab.name === this.workerTitle);
+    this.releaseWorkerClaim();
+    if (worker) run("tab.close", { id: worker.id });
   }
+
+  releaseWorkerClaim() {
+    if (this.launchKey && shared(this.launchKey)?.title === this.workerTitle) setShared(this.launchKey, null);
+  }
+
+  openEditor(cx, focus = true) {
+    const key = this.editorKey();
+    const existing = this.existingEditor();
+    if (existing) {
+      this.finishWorker();
+      if (focus) run("tab.select", { id: existing });
+      return;
+    }
+    const pending = shared(key);
+    if (pending?.deadline > Date.now()) {
+      cx.timer.after(150, (cx) => this.openEditor(cx, focus && this.hasOrigin(this.workerId)));
+      return;
+    }
+    const pendingTitle = `Opening Fresh ${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const deadline = Date.now() + 5000;
+    setShared(key, { deadline, title: pendingTitle });
+    run("tab.new", { name: pendingTitle, space: this.space, webview: this.url, focus });
+    const register = (cx) => {
+      const entry = spaces().find((space) => space.id === this.space);
+      const created = entry?.tabs.find((tab) => tab.name === pendingTitle);
+      if (!created) {
+        if (Date.now() < deadline) cx.timer.after(100, register);
+        else if (shared(key)?.title === pendingTitle) setShared(key, null);
+        return;
+      }
+      setShared(key, created.id);
+      run("tab.rename", { id: created.id, name: "Fresh" });
+      this.finishWorker();
+      if (focus && entry.active && entry.tabs.some((tab) => tab.id === created.id && tab.active)) run("tab.select", { id: created.id });
+    };
+    cx.timer.after(100, register);
+  }
+
+  editorKey() { return `fresh.editor:${projectKey(this.project)}`; }
+
+  existingEditor() { return liveEditorTab(shared(this.editorKey()), spaces(), panes()); }
 
   render() {
     const colors = theme();
@@ -122,7 +212,7 @@ export default class Fresh extends View {
 
     if (this.url) {
       view.child(div().child(this.url))
-        .child(div().id("fresh-open-editor").cursor_pointer().on_click(() => this.openEditor()).child("Open editor"))
+        .child(div().id("fresh-open-editor").cursor_pointer().on_click((_event, cx) => this.openEditor(cx)).child("Open editor"))
         .child(div().id("fresh-copy-url").cursor_pointer().on_click((_event, cx) => {
           cx.write_to_clipboard(this.url);
         }).child("Copy Fresh address"));

@@ -7,8 +7,23 @@ async function loadModSource(name) {
   return import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 }
 
-const { sshProject, sshEndpoint, freshExecutable, saveFreshExecutable } = await loadModSource("project");
+const { sshProject, sshEndpoint, projectKey, liveEditorTab, freshExecutable, saveFreshExecutable } = await loadModSource("project");
 const { checkFresh } = await loadModSource("remote");
+
+test("Fresh project identity separates both SSH host and root", () => {
+  const a = { host: "dev-alias", root: "/work/project" };
+  assert.equal(projectKey({ ...a, machine: "renamed" }), projectKey(a));
+  assert.notEqual(projectKey({ ...a, root: "/work/other" }), projectKey(a));
+  assert.notEqual(projectKey({ ...a, host: "other-alias" }), projectKey(a));
+});
+
+test("reuses the recorded editor by ID regardless of its displayed name", () => {
+  const tabs = [{ id: "host/web", name: "Renamed editor" }, { id: "host/terminal", name: "Fresh" }];
+  const panes = [{ tab: "host/web", mod: "@herdr/webview" }, { tab: "host/terminal", terminal: "host/t1" }];
+  assert.equal(liveEditorTab("host/web", [{ tabs }], panes), "host/web");
+  assert.equal(liveEditorTab("host/terminal", [{ tabs }], panes), null);
+  assert.equal(liveEditorTab("host/web", [{ tabs: tabs.slice(1) }], panes), null);
+});
 
 const machines = [
   { name: "renamed", target: "dev-alias", id: "core-a", via: false },

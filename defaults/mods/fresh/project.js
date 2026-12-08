@@ -24,6 +24,15 @@ export function sshProject(spaces, machines) {
   return { machine: space.machine, host, root: space.folder };
 }
 
+export function projectKey({ host, root }) {
+  return JSON.stringify([host, root]);
+}
+
+export function liveEditorTab(tabId, spaces, panes) {
+  if (!tabId || !panes.some((pane) => pane.tab === tabId && pane.mod === "@herdr/webview")) return null;
+  return spaces.some((space) => space.tabs.some((tab) => tab.id === tabId)) ? tabId : null;
+}
+
 export function freshExecutable(settings, host) {
   return Object.hasOwn(settings, host) ? settings[host] : "fresh";
 }

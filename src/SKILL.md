@@ -57,6 +57,7 @@ a loopback page in a tab. Open the page again after restarting the app.
 In a Windows SSH project space, `herdr-app do mod.open --name fresh` opens
 the Fresh editor for the space's folder in a Herdr tab. Use Ctrl+S to save on
 the SSH host. The connection tab shows any setup action required on that host.
+Run the command again to select the existing editor for that host and root.
 
 `agent.select` uses the same navigation order as `agent.next` (1 = first).
 In `keys.json`, `agent.select:3` selects the third agent in that order.
