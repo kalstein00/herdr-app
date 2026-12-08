@@ -2,7 +2,7 @@ import { View, div } from "gpui-kit";
 import { Input, InputState, h_flex, v_flex } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, hc, panes, props, readTextFile, run, setShared, shared, spaces, theme, window, writeTextFile } from "herdr";
 import { freshExecutable, liveEditorTab, projectKey, saveFreshExecutable, sshEndpoint, sshProject } from "./project.js";
-import { checkFresh, FreshSessionEnded, probeFreshSession, startFresh } from "./remote.js";
+import { checkFresh, FreshSessionEnded, probeFreshSession, startFresh, stopFreshSession } from "./remote.js";
 import { forwardFresh } from "./tunnel.js";
 
 const settingsPath = () => `${appHome()}/fresh-executables.json`;
@@ -15,6 +15,7 @@ export default class Fresh extends View {
     this.workerTitle = options.workerTitle;
     this.launchKey = options.launchKey;
     this.error = options.error ?? null;
+    this.stopping = options.action === "stop";
     this.ended = options.ended === true;
     this.endedIdentity = options.endedIdentity ?? null;
     this.url = null;
@@ -22,6 +23,10 @@ export default class Fresh extends View {
     this.opened = false;
     this.path = InputState.new({ placeholder: "Fresh on the SSH host's PATH" });
     if (checking()) return;
+    if (this.stopping) {
+      this.prepareStop(cx, spaces().find((entry) => entry.active));
+      return;
+    }
     if (this.project) {
       if (options.executable !== undefined) this.path.set_value(options.executable);
       else {
@@ -80,9 +85,7 @@ export default class Fresh extends View {
     cx.spawn(async (cx) => {
       try {
         if (window()?.platform !== "windows") throw new Error("Open Fresh is available on Windows.");
-        const result = await hc(["machine", "ls", "--json"]);
-        if (result.code !== 0) throw new Error(result.stderr || "Could not read Herdr's SSH machines.");
-        this.project = sshProject(snapshot, JSON.parse(result.stdout).machines ?? []);
+        this.project = await this.readProject(snapshot);
         this.space = space.id;
         const existing = this.existingEditor();
         if (existing && this.hasMonitor(existing)) {
@@ -96,6 +99,62 @@ export default class Fresh extends View {
       } catch (error) {
         this.error = error.message ?? String(error);
         this.releaseWorkerClaim();
+        cx.notify();
+      }
+    });
+  }
+
+  async readProject(spaces) {
+    const result = await hc(["machine", "ls", "--json"]);
+    if (result.code !== 0) throw new Error(result.stderr || "Could not read Herdr's SSH machines.");
+    return sshProject(spaces, JSON.parse(result.stdout).machines ?? []);
+  }
+
+  prepareStop(cx, space) {
+    this.busy = true;
+    this.stopSpace = space?.id;
+    cx.spawn(async (cx) => {
+      try {
+        if (window()?.platform !== "windows") throw new Error("Fresh sessions are managed on Windows.");
+        this.project = await this.readProject(space ? [space] : []);
+        this.session = await probeFreshSession(exec, sshEndpoint(this.project.host), this.project);
+      } catch (error) {
+        this.error = error.message ?? String(error);
+      } finally {
+        this.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  stop(cx) {
+    if (this.busy || !this.session) return;
+    const space = spaces().find((entry) => entry.active);
+    if (space?.id !== this.stopSpace || space?.machine !== this.project.machine || space?.folder !== this.project.root) {
+      this.error = "Select the original SSH project and open End Fresh session again.";
+      this.session = null;
+      cx.notify();
+      return;
+    }
+    this.busy = true;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const endpoint = sshEndpoint(this.project.host);
+      const { identity } = this.session;
+      try {
+        await stopFreshSession(exec, endpoint, this.project, identity);
+        this.ended = true;
+      } catch (error) {
+        this.error = error.message ?? String(error);
+        try {
+          await probeFreshSession(exec, endpoint, this.project);
+        } catch (probeError) {
+          this.ended = probeError instanceof FreshSessionEnded;
+        }
+      } finally {
+        this.session = null;
+        this.busy = false;
         cx.notify();
       }
     });
@@ -277,6 +336,17 @@ export default class Fresh extends View {
     if (this.project) {
       view.child(div().font_semibold().child(`Fresh on ${this.project.machine}`))
         .child(div().text_color(colors.dim).child(this.project.root));
+    }
+    if (this.stopping) {
+      if (this.busy) return view.child("Checking Fresh session…");
+      if (this.ended) return view.child("Fresh session ended.");
+      if (this.error) return view.child(div().child(this.error));
+      if (this.session) {
+        view.child("Ending this session discards its unsaved edits.")
+          .child(div().id("fresh-stop").cursor_pointer()
+            .on_click((_event, cx) => this.stop(cx)).child("End this Fresh session"));
+      }
+      return view;
     }
     if (this.busy) return view.child("Connecting to Fresh…");
     if (this.error) view.child(div().child(this.error));

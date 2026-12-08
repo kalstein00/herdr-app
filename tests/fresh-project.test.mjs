@@ -8,16 +8,111 @@ async function loadModSource(name) {
 }
 
 const { sshProject, sshEndpoint, projectKey, liveEditorTab, freshExecutable, saveFreshExecutable } = await loadModSource("project");
-const { checkFresh, startFresh, FreshSessionEnded } = await loadModSource("remote");
+const { checkFresh, startFresh, stopFreshSession, FreshSessionEnded } = await loadModSource("remote");
 
 test("reports a previously launched Fresh session that has ended", async () => {
   const project = { machine: "dev", host: "dev-alias", root: "/project" };
   const exec = async (program, args) => {
     assert.equal(program, "ssh.exe");
-    assert.match(args.at(-1), /'preserve'$/);
+    assert.match(args.at(-1), /'preserve' '' ''$/);
     return { code: 44, stdout: "", stderr: "" };
   };
   await assert.rejects(startFresh(exec, sshEndpoint(project.host), project, "fresh"), FreshSessionEnded);
+});
+
+test("ends only the inspected Fresh identity in the selected SSH project", async () => {
+  const project = { machine: "host-a", host: "dev@host-a:2222", root: "/work/project-a" };
+  const identity = JSON.stringify(["1234", "Tue Dec  8 09:00:00 2026"]);
+  const exec = (code) => async (program, args) => {
+    assert.equal(program, "ssh.exe");
+    assert.deepEqual(args.slice(-5, -1), ["-p", "2222", "--", "dev@host-a"]);
+    assert.match(args.at(-1), /^cd -- '\/work\/project-a' && /);
+    assert.match(args.at(-1), /'stop' '1234' 'Tue Dec  8 09:00:00 2026'$/);
+    return { code, stdout: "", stderr: "" };
+  };
+  await stopFreshSession(exec(0), sshEndpoint(project.host), project, identity);
+  await assert.rejects(stopFreshSession(exec(45), sshEndpoint(project.host), project, identity), /session on host-a changed/);
+  await assert.rejects(stopFreshSession(exec(1), sshEndpoint(project.host), project, identity), /Could not end the Fresh session on host-a/);
+});
+
+test("the public End Fresh session command retains its chosen SSH project", async () => {
+  const dir = new URL("../defaults/mods/fresh/", import.meta.url);
+  const manifest = JSON.parse(await readFile(new URL("mod.json", dir), "utf8"));
+  const action = manifest.palette.find((item) => item.title === "End Fresh session");
+  assert.equal(action.command, "tab.new");
+  assert.equal(action.args.mod, "fresh");
+
+  const identity = '["1234","Tue Dec  8 09:00:00 2026"]';
+  const a = { id: "A", machine: "host-a", folder: "/work/a", active: true };
+  const b = { id: "B", machine: "host-b", folder: "/work/b", active: false };
+  const calls = [];
+  let replaced = false;
+  const names = { "host-a": "alias-a", "host-b": "alias-b" };
+  globalThis.freshStopFixture = {
+    spaces: () => [b, a],
+    props: () => action.args.props,
+    hc: async () => ({ code: 0, stdout: JSON.stringify({ machines: Object.entries(names).map(([name, target]) => ({ name, target })) }) }),
+    exec: async (command, args) => {
+      calls.push({ command, args });
+      if (replaced) {
+        return args.at(-1).includes("'inspect'")
+          ? { code: 0, stdout: '49153\n5678\nTue Dec  8 09:01:00 2026\n', stderr: "" }
+          : { code: 45, stdout: "", stderr: "" };
+      }
+      return { code: 0, stdout: args.at(-1).includes("'inspect'") ? '49152\n1234\nTue Dec  8 09:00:00 2026\n' : "", stderr: "" };
+    },
+  };
+  try {
+    const asModule = (source) => `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
+    const sources = {
+      "gpui-kit": "export class View {} export const div = null;",
+      "gpui-base": "export const InputState = {new: () => ({})}, Input = null, h_flex = null, v_flex = null;",
+      "herdr": `const f = globalThis.freshStopFixture;
+        export const {spaces, props, hc, exec} = f;
+        export const checking = () => false, window = () => ({platform: "windows"});
+        export const appHome=null, closeOverlay=null, panes=null, readTextFile=null, run=null, setShared=null, shared=null, theme=null, writeTextFile=null;`,
+      "./tunnel.js": "export const forwardFresh = null;",
+      "./project.js": await readFile(new URL("project.js", dir), "utf8"),
+      "./remote.js": await readFile(new URL("remote.js", dir), "utf8"),
+    };
+    const main = (await readFile(new URL("main.js", dir), "utf8")).replace(/from "([^"]+)"/g, (_, name) => `from "${asModule(sources[name])}"`);
+    const { default: Fresh } = await import(asModule(main));
+    let pending;
+    const cx = { spawn: (task) => { pending = task(cx); }, notify: () => {} };
+    const view = new Fresh();
+    view.init(undefined, cx);
+    await pending;
+    assert.equal(view.session.identity, identity);
+    assert.match(calls[0].args.at(-1), /^cd -- '\/work\/a' && /);
+
+    a.active = false;
+    b.active = true;
+    view.stop(cx);
+    assert.equal(calls.length, 1);
+
+    a.active = true;
+    b.active = false;
+    const retry = new Fresh();
+    retry.init(undefined, cx);
+    await pending;
+    retry.stop(cx);
+    await pending;
+    assert.equal(calls.length, 3);
+    assert.equal(calls[2].args.at(-2), "alias-a");
+    assert.match(calls[2].args.at(-1), /^cd -- '\/work\/a' && .*'stop' '1234'/s);
+    assert.equal(retry.ended, true);
+
+    const stale = new Fresh();
+    stale.init(undefined, cx);
+    await pending;
+    replaced = true;
+    stale.stop(cx);
+    await pending;
+    assert.equal(stale.ended, false);
+    assert.match(stale.error, /session on host-a changed/);
+  } finally {
+    delete globalThis.freshStopFixture;
+  }
 });
 
 test("Fresh project identity separates both SSH host and root", () => {

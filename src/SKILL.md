@@ -61,6 +61,9 @@ Run the command again to select the existing editor for that host and root.
 Closing the editor leaves the remote session running. A disconnected tab
 reconnects to that session when SSH recovers. If the session ended, open
 Fresh again to see the recovery action.
+To end this project's session, run `herdr-app do tab.new` with
+`{"name":"End Fresh session","mod":"fresh","props":{"action":"stop"}}`
+in that project space and use **End this Fresh session** in the resulting tab.
 
 `agent.select` uses the same navigation order as `agent.next` (1 = first).
 In `keys.json`, `agent.select:3` selects the third agent in that order.

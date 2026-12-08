@@ -1155,6 +1155,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   Closing the editor tab leaves the remote Fresh session running. After an
   SSH interruption the tab reconnects to the same session when available.
   If the session ended, Open Fresh offers to start a new one.
+  Choose **End Fresh session** in the selected SSH project to end its remote
+  session and discard its unsaved edits. Other projects keep running.
+  Ending a session requires Python 3 with pidfd support on the Linux SSH host.
   Install a web-enabled Fresh on the SSH host first. If the tab reports a setup
   error, set the executable path for that host and choose **Save path and retry**.
   Clear the field to use the host's PATH. The editor stays on the host when
